@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+.venv/
+.ruff_cache/
+.idea/
+
+# Visual Studio
+.vs/
+x64/
+vcpkg_installed/
+*.user
+
+# Created when the system runs. priv.key and me.info hold a private key!
+me.info
+priv.key
+port.info
+received_files/

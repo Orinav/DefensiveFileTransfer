@@ -1,0 +1,7 @@
+{
+  "dependencies": [
+    "cryptopp",
+	"boost-asio",
+    "boost-json"
+  ]
+}
