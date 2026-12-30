@@ -35,6 +35,9 @@ from protocol import (
 
 RECEIVE_SIZE = 1024
 FILES_FOLDER = "received_files"  # The folder that will store all the files.
+# Files that wait for request 900. No client file can have this name,
+# because a file name can't start with a dot.
+PENDING_FOLDER = ".pending"
 IDLE_TIMEOUT_SECONDS = 5 * 60
 CHECK_INTERVAL_SECONDS = 1
 
@@ -142,20 +145,37 @@ class Server:
 
     def close(self, conn):
         """Stops watching a connection and closes it.
-        If there was a file that was still arriving on this connection
-        then the file dropped.
+        If this was the client's last connection, then files that were still
+        arriving or weren't verified are dropped.
         """
         if conn in self.connection_clients:
-            client = self.connection_clients[conn]
-            if client.incoming_file is not None:
-                print("Dropped an unfinished file: "
-                      f"{client.incoming_file.file_name}")
-            client.cancel_file()
-            del self.connection_clients[conn]
+            client = self.connection_clients.pop(conn)
+            if client not in self.connection_clients.values():
+                self.drop_unfinished_files(client)
         self.selector.unregister(conn)
         del self.buffers[conn]
         del self.last_activity[conn]
         conn.close()
+
+    def drop_unfinished_files(self, client):
+        """Drops the file that was still arriving
+        and the files that were never verified.
+        """
+        if client.incoming_file is not None:
+            print("Dropped an unfinished file: "
+                  f"{client.incoming_file.file_name}")
+        client.cancel_file()
+        for file_name in list(client.pending_files):
+            print(f"Dropped a file that wasn't verified: {file_name}")
+            self.drop_pending_file(client, file_name)
+
+    def drop_pending_file(self, client, file_name):
+        """Forgets a file that wasn't verified and deletes it from the disk."""
+        pending = client.pending_files.pop(file_name)
+        try:
+            os.remove(pending.path)
+        except OSError as err:
+            print(f"Cannot delete {file_name}: {err}")
 
     def handle_request(self, conn, request):
         """Passes the request to the method that handles its code
@@ -210,9 +230,13 @@ class Server:
     def handle_public_key(self, conn, client_id, payload):
         """Request 826 - saves the client's public key, makes a new AES key
         and sends it back encrypted with that public key (1602).
+        Raises ValueError if the client already has a public key,
+        so nobody can replace it with his own key.
         """
         name, public_key = parse_public_key_request(payload)
         client = self.find_client(client_id, name)
+        if client.public_key is not None:
+            raise ValueError("This client already has a public key")
         aes_key = generate_aes_key()
         encrypted_key = encrypt_with_public_key(public_key, aes_key)
         client.public_key = public_key
@@ -276,40 +300,49 @@ class Server:
         data = decrypt_file(client.aes_key, incoming.get_content())
         if len(data) != original_size:
             raise ValueError("The decrypted size is not the original size")
-        path = self.save_file(client, file_name, data)
-        client.add_received_file(file_name, path)
+        path = self.save_pending_file(client, file_name, data)
+        client.add_pending_file(file_name, path)
         crc = memcrc(data)
         print(f"File received: {file_name} ({len(data)} bytes), cksum {crc}")
         return build_response(RESPONSE_FILE_CRC, build_file_crc_payload(
             client_id, content_size, name_field, crc))
 
-    def save_file(self, client, file_name, data):
-        """Saves the file in the client's own folder and returns its path."""
-        client_folder = uuid.UUID(bytes=client.client_id).hex
-        folder = os.path.join(self.files_folder, client_folder)
+    def client_folder(self, client):
+        """The client's own folder, its name is the client ID in hex."""
+        return os.path.join(self.files_folder,
+                            uuid.UUID(bytes=client.client_id).hex)
+
+    def save_pending_file(self, client, file_name, data):
+        """Saves the file in the pending folder of the client
+        and returns its path. The last verified version stays as it is.
+        """
+        folder = os.path.join(self.client_folder(client), PENDING_FOLDER)
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, file_name)
         with open(path, "wb") as file:
             file.write(data)
         return path
 
-    def find_client_file(self, client_id, payload):
+    def find_pending_file(self, client_id, payload):
         """For requests 900-902 - finds the client and checks that this file
-        is one of the files it sent.
+        is one of the files that wait for its answer.
         Raises ValueError otherwise.
         """
         file_name = parse_file_name(payload)
         client = self.registry.find_by_id(client_id)
-        if client is None or file_name not in client.files:
-            raise ValueError("Unknown client, or a file it did not send")
+        if client is None or file_name not in client.pending_files:
+            raise ValueError("Unknown client, or no such file is waiting")
         return client, file_name
 
     def handle_crc_ok(self, conn, client_id, payload):
         """Request 900 - the cksums match,
-        so the file is marked as verified (1604).
+        so the file moves from the pending folder to the client's folder
+        and replaces the old version if there is one (1604).
         """
-        client, file_name = self.find_client_file(client_id, payload)
-        client.files[file_name].verified = True
+        client, file_name = self.find_pending_file(client_id, payload)
+        path = os.path.join(self.client_folder(client), file_name)
+        os.replace(client.pending_files[file_name].path, path)
+        client.verify_file(file_name, path)
         print(f"File verified: {file_name}")
         return build_response(RESPONSE_ACKNOWLEDGE, client_id)
 
@@ -317,14 +350,17 @@ class Server:
         """Request 901 - the cksums don't match and the client is going
         to send the file again. Nothing is sent back.
         """
-        _client, file_name = self.find_client_file(client_id, payload)
+        client, file_name = self.find_pending_file(client_id, payload)
+        self.drop_pending_file(client, file_name)
         print(f"Wrong cksum, the file will be sent again: {file_name}")
 
     def handle_crc_abort(self, conn, client_id, payload):
         """Request 902 - the cksums didn't match for the fourth time
         so the client aborts the transfer (1604).
+        The last verified version stays.
         """
-        _client, file_name = self.find_client_file(client_id, payload)
+        client, file_name = self.find_pending_file(client_id, payload)
+        self.drop_pending_file(client, file_name)
         print(f"Wrong cksum for the fourth time: {file_name}")
         return build_response(RESPONSE_ACKNOWLEDGE, client_id)
 

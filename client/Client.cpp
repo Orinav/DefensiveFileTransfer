@@ -120,19 +120,33 @@ bool reconnectClient(boost::asio::ip::tcp::socket& socket, const MeInfo& me, Ses
     return true;
 }
 
+// Reads a file and encrypts it. Nothing is sent here, so if it fails the client can go on to the next file.
+OutgoingFile prepareFile(const Session& session, const std::string& path)
+{
+    OutgoingFile file;
+    file.name = fileNameFromPath(path);
+    std::string data = readBinaryFile(path);
+    file.cksum = (unsigned int)memcrc(data.c_str(), data.size());
+    AESWrapper aes((const unsigned char*)session.aesKey.c_str(), (unsigned int)session.aesKey.size());
+    std::string encrypted = aes.encrypt(data.c_str(), (unsigned int)data.size());
+    file.encryptedSize = encrypted.size();
+    file.requests = buildFileRequests(session.clientId, file.name, encrypted, data.size());
+    return file;
+}
+
 // Sends the packets of one file (request 828) and checks that response 1603 is about this file.
 // Returns the cksum that the server has calculated.
 // Throws runtime error if the response isn't 1603 about this file.
-unsigned int sendFileOnce(boost::asio::ip::tcp::socket& socket, const Session& session, const std::string& fileName, const std::string& requests, size_t contentSize)
+unsigned int sendFileOnce(boost::asio::ip::tcp::socket& socket, const Session& session, const OutgoingFile& file)
 {
-    Response response = sendAndReceive(socket, requests);
+    Response response = sendAndReceive(socket, file.requests);
     checkResponse(response, RESPONSE_FILE_CRC, FILE_CRC_PAYLOAD_SIZE);
 
     size_t nameAt = CLIENT_ID_SIZE + CONTENT_SIZE_SIZE;
     size_t cksumAt = nameAt + FILE_NAME_SIZE;
-    if (response.payload.substr(0, CLIENT_ID_SIZE) != session.clientId || fromLittleEndian(response.payload, CLIENT_ID_SIZE, CONTENT_SIZE_SIZE) != contentSize || response.payload.substr(nameAt, FILE_NAME_SIZE) != makeTextField(fileName, FILE_NAME_SIZE))
+    if (response.payload.substr(0, CLIENT_ID_SIZE) != session.clientId || fromLittleEndian(response.payload, CLIENT_ID_SIZE, CONTENT_SIZE_SIZE) != file.encryptedSize || response.payload.substr(nameAt, FILE_NAME_SIZE) != makeTextField(file.name, FILE_NAME_SIZE))
     {
-        throw std::runtime_error("Response 1603 does not match the file " + fileName);
+        throw std::runtime_error("Response 1603 does not match the file " + file.name);
     }
     return fromLittleEndian(response.payload, cksumAt, CKSUM_SIZE);
 }
@@ -152,27 +166,21 @@ void sendCksumResult(boost::asio::ip::tcp::socket& socket, const Session& sessio
 // Sends one file, If the cksums match it sends 900.
 // If not, it sends 901 and the file again, up to MAX_CKSUM_RETRIES times, and then 902.
 // Returns true if the file was verified.
-bool sendFile(boost::asio::ip::tcp::socket& socket, const Session& session, const std::string& path)
+bool sendFile(boost::asio::ip::tcp::socket& socket, const Session& session, const OutgoingFile& file)
 {
-    std::string fileName = fileNameFromPath(path);
-    std::string data = readBinaryFile(path);
-    unsigned long ourCksum = memcrc(data.c_str(), data.size());
-    AESWrapper aes((const unsigned char*)session.aesKey.c_str(), (unsigned int)session.aesKey.size());
-    std::string encrypted = aes.encrypt(data.c_str(), (unsigned int)data.size());
-    std::string requests = buildFileRequests(session.clientId, fileName, encrypted, data.size());
-    std::string nameField = makeTextField(fileName, FILE_NAME_SIZE);
+    std::string nameField = makeTextField(file.name, FILE_NAME_SIZE);
 
     for (size_t attempt = 0; attempt <= MAX_CKSUM_RETRIES; attempt++)
     {
-        unsigned int serverCksum = sendFileOnce(socket, session, fileName, requests, encrypted.size());
-        if (serverCksum == ourCksum)
+        unsigned int serverCksum = sendFileOnce(socket, session, file);
+        if (serverCksum == file.cksum)
         {
             sendCksumResult(socket, session, REQUEST_CRC_OK, nameField);
             return true;
         }
         if (attempt < MAX_CKSUM_RETRIES)
         {
-            std::cout << "The cksum of " << fileName << " does not match, sending it again" << std::endl;
+            std::cout << "The cksum of " << file.name << " does not match, sending it again" << std::endl;
             sendAll(socket, buildRequest(session.clientId, REQUEST_CRC_RETRY, nameField));
         }
     }

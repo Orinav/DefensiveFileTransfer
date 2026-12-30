@@ -1,10 +1,13 @@
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <vector>
 #include "Client.h"
 #include "Config.h"
 #include "Connection.h"
 
 // Reads transfer.json, connects, reconnects or registers, and sends all the files.
+// A file that can't be read or has an illegal name is skipped, and the failures are reported at the end.
 // Anything the client can't recover from ends it with a Fatal message.
 int main()
 {
@@ -16,22 +19,37 @@ int main()
         connectToServer(ioContext, socket, info.serverIp, info.serverPort);
         Session session = startSession(socket, info.clientName);
 
-        size_t notVerified = 0;
+        std::vector<std::string> failures;
         for (size_t i = 0; i < info.files.size(); i++)
         {
-            if (sendFile(socket, session, info.files[i]))
+            OutgoingFile file;
+            try
+            {
+                file = prepareFile(session, info.files[i]);
+            }
+            catch (std::exception& error)
+            {
+                std::cout << "Skipped: " << info.files[i] << std::endl;
+                failures.push_back(info.files[i] + " - " + error.what());
+                continue;
+            }
+            if (sendFile(socket, session, file))
             {
                 std::cout << "Sent and verified: " << info.files[i] << std::endl;
             }
             else
             {
                 std::cout << "Sent, but the cksums never matched: " << info.files[i] << std::endl;
-                notVerified++;
+                failures.push_back(info.files[i] + " - the cksums never matched");
             }
         }
-        if (notVerified > 0)
+        if (!failures.empty())
         {
-            std::cout << notVerified << " of " << info.files.size() << " files were not verified" << std::endl;
+            std::cout << failures.size() << " of " << info.files.size() << " files failed:" << std::endl;
+            for (size_t i = 0; i < failures.size(); i++)
+            {
+                std::cout << "  " << failures[i] << std::endl;
+            }
             return 1;
         }
         std::cout << "All the files were sent and verified" << std::endl;

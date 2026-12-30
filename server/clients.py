@@ -53,7 +53,9 @@ class IncomingFile:
 
 
 class ReceivedFile:
-    """A file that arrived completely and was saved to the disk."""
+    """A file that arrived completely and was saved to the disk.
+    It isn't verified until the client sends request 900.
+    """
 
     def __init__(self, file_name, path):
         self.file_name = file_name
@@ -70,6 +72,7 @@ class Client:
         self.public_key = None
         self.aes_key = None
         self.incoming_file = None
+        self.pending_files = {}
         self.files = {}
 
     def start_file(self, file_name, name_field, content_size, original_size,
@@ -87,11 +90,21 @@ class Client:
         """
         self.incoming_file = None
 
-    def add_received_file(self, file_name, path):
-        """Remembers a saved file.
-        If the same name is sent again, the new one replaces the old one.
+    def add_pending_file(self, file_name, path):
+        """Remembers a saved file that waits for request 900.
+        A verified file with the same name isn't touched.
         """
         received = ReceivedFile(file_name, path)
+        self.pending_files[file_name] = received
+        return received
+
+    def verify_file(self, file_name, path):
+        """The pending file was approved and moved to path.
+        Now it replaces the old file with the same name.
+        """
+        received = self.pending_files.pop(file_name)
+        received.path = path
+        received.verified = True
         self.files[file_name] = received
         return received
 

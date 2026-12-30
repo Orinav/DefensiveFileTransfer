@@ -325,7 +325,7 @@ std::string readBinaryFile(const std::string& path)
 }
 
 // The file name at the end of a path (after the last \ or /).
-// Throws a runtime error if the name is empty, starts with a dot, or has a character the server doesn't allow.
+// Throws a runtime error if the name is empty, starts or ends with a dot or a space, or has a character the server doesn't allow.
 std::string fileNameFromPath(const std::string& path)
 {
     size_t start = 0;
@@ -338,7 +338,7 @@ std::string fileNameFromPath(const std::string& path)
     }
     std::string fileName = path.substr(start);
 
-    if (fileName.empty() || fileName[0] == '.')
+    if (fileName.empty() || isOneOf(fileName[0], ". ") || isOneOf(fileName[fileName.size() - 1], ". "))
     {
         throw std::runtime_error("No legal file name in the path " + path);
     }

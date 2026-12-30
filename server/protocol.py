@@ -34,7 +34,8 @@ RESPONSE_GENERAL_ERROR = 1607
 
 MAX_PAYLOAD_SIZE = 10*1024*1024  # 10MB, to prevent DoS
 
-VALID_FILE_NAME_CHARACTERS = string.ascii_letters + string.digits + "._-"
+VALID_FILE_NAME_CHARACTERS = (string.ascii_letters + string.digits
+                              + "._- ,()")
 
 FILE_REQUEST_FORMAT = f"<IIHH{FILE_NAME_SIZE}s"
 FILE_REQUEST_FIXED_SIZE = struct.calcsize(FILE_REQUEST_FORMAT)
@@ -129,13 +130,15 @@ def parse_public_key_request(payload):
 
 def parse_file_name(file_name_bytes):
     """The file name field of requests 828, 900, 901 and 902.
-    Only letters, digits, '.', '_' and '-' are allowed
-    and the file name can't start with a dot.
+    Only letters, digits, spaces and the characters . _ - , ( ) are allowed.
+    The file name can't start or end with a dot or a space
+    (Windows drops them from the end of a name).
     Raises ValueError if one of the above is violated.
     """
     file_name = parse_text_field(file_name_bytes, FILE_NAME_SIZE)
-    if file_name.startswith("."):
-        raise ValueError("A file name must not start with a dot")
+    if file_name[0] in ". " or file_name[-1] in ". ":
+        raise ValueError("A file name must not start or end with "
+                         "a dot or a space")
     for character in file_name:
         if character not in VALID_FILE_NAME_CHARACTERS:
             raise ValueError("A file name has a forbidden character")

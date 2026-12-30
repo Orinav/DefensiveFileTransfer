@@ -35,7 +35,7 @@ const size_t FILE_CRC_PAYLOAD_SIZE = CLIENT_ID_SIZE + CONTENT_SIZE_SIZE + FILE_N
 const size_t MAX_RESPONSE_PAYLOAD_SIZE = FILE_CRC_PAYLOAD_SIZE;
 
 // The characters the server allows in a file name (like protocol.py).
-const std::string LEGAL_FILE_NAME_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-";
+const std::string LEGAL_FILE_NAME_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._- ,()";
 
 const unsigned char CLIENT_VERSION = 3;
 

@@ -24,10 +24,20 @@ struct Session
     std::string aesKey;
 };
 
+// A file that is ready to be sent - its name, its cksum and the requests (828) with its encrypted content.
+struct OutgoingFile
+{
+    std::string name;
+    unsigned int cksum;
+    size_t encryptedSize;
+    std::string requests;
+};
+
 Response receiveResponse(boost::asio::ip::tcp::socket& socket);
 Response sendAndReceive(boost::asio::ip::tcp::socket& socket, const std::string& request);
 Session registerClient(boost::asio::ip::tcp::socket& socket, const std::string& name);
 bool reconnectClient(boost::asio::ip::tcp::socket& socket, const MeInfo& me, Session& session);
-unsigned int sendFileOnce(boost::asio::ip::tcp::socket& socket, const Session& session, const std::string& fileName, const std::string& requests, size_t contentSize);
-bool sendFile(boost::asio::ip::tcp::socket& socket, const Session& session, const std::string& path);
+OutgoingFile prepareFile(const Session& session, const std::string& path);
+unsigned int sendFileOnce(boost::asio::ip::tcp::socket& socket, const Session& session, const OutgoingFile& file);
+bool sendFile(boost::asio::ip::tcp::socket& socket, const Session& session, const OutgoingFile& file);
 Session startSession(boost::asio::ip::tcp::socket& socket, const std::string& name);
